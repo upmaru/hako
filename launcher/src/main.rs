@@ -1,3 +1,4 @@
+mod exec;
 mod healthcheck;
 mod manifest;
 mod release;
@@ -5,6 +6,7 @@ mod supervisor;
 
 use healthcheck::HealthcheckParams;
 use manifest::{
+    discover, BeamManifest, DiscoveredTarget, DiscoveryInputs, Manifest,
     DEFAULT_HEALTHCHECK_HOST, DEFAULT_HEALTHCHECK_PATH, DEFAULT_HEALTHCHECK_PORT,
     DEFAULT_HEALTHCHECK_TIMEOUT_MS,
 };
@@ -29,11 +31,14 @@ fn main() -> ExitCode {
 fn run_cli(args: &[String]) -> Result<i32, String> {
     if args.is_empty() {
         print_usage();
-        return Err("missing subcommand (expected: start, eval, healthcheck)".to_string());
+        return Err(
+            "missing subcommand (expected: start, run, eval, healthcheck, validate)".to_string(),
+        );
     }
 
     // Allow global flags before the subcommand.
     let mut release_root: Option<PathBuf> = None;
+    let mut config_path: Option<PathBuf> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -53,20 +58,29 @@ fn run_cli(args: &[String]) -> Result<i32, String> {
                 release_root = Some(PathBuf::from(val));
                 idx += 1;
             }
+            "--config" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--config requires a path argument".to_string())?;
+                config_path = Some(PathBuf::from(val));
+                idx += 1;
+            }
             _ => break,
         }
     }
 
-    let subcmd = args
-        .get(idx)
-        .map(String::as_str)
-        .ok_or_else(|| "missing subcommand (expected: start, eval, healthcheck)".to_string())?;
+    let subcmd = args.get(idx).map(String::as_str).ok_or_else(|| {
+        "missing subcommand (expected: start, run, eval, healthcheck, validate)".to_string()
+    })?;
     let rest = &args[idx + 1..];
 
     match subcmd {
-        "start" => cmd_start(release_root, rest),
-        "eval" => cmd_eval(release_root, rest),
-        "healthcheck" => cmd_healthcheck(release_root, rest),
+        "start" => cmd_start(config_path, release_root, rest),
+        "run" => cmd_run(config_path, release_root, rest),
+        "eval" => cmd_eval(config_path, release_root, rest),
+        "healthcheck" => cmd_healthcheck(config_path, release_root, rest),
+        "validate" => cmd_validate(config_path, release_root, rest),
         "help" => {
             print_usage();
             Ok(0)
@@ -78,7 +92,11 @@ fn run_cli(args: &[String]) -> Result<i32, String> {
     }
 }
 
-fn cmd_start(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, String> {
+fn cmd_start(
+    mut config_path: Option<PathBuf>,
+    mut release_root: Option<PathBuf>,
+    args: &[String],
+) -> Result<i32, String> {
     let mut cli_pre_start: Vec<String> = Vec::new();
     let mut append_pre_start: Vec<String> = Vec::new();
     let mut skip_pre_start = false;
@@ -89,6 +107,13 @@ fn cmd_start(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, 
             "-h" | "--help" => {
                 print_usage();
                 return Ok(0);
+            }
+            "--config" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--config requires a path argument".to_string())?;
+                config_path = Some(PathBuf::from(val));
             }
             "--release-root" => {
                 idx += 1;
@@ -127,7 +152,81 @@ fn cmd_start(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, 
         idx += 1;
     }
 
-    let layout = ReleaseLayout::load(release_root.as_deref())?;
+    let inputs = DiscoveryInputs::from_process(config_path.as_deref(), release_root.as_deref());
+    let target = discover(&inputs)?;
+
+    match target {
+        DiscoveredTarget::ExplicitConfig {
+            manifest: Manifest::Exec(exec_manifest),
+            ..
+        }
+        | DiscoveredTarget::GenericConfig {
+            manifest: Manifest::Exec(exec_manifest),
+            ..
+        } => {
+            if !cli_pre_start.is_empty() {
+                return Err(
+                    "--pre-start takes Elixir expressions and applies only to beam releases"
+                        .to_string(),
+                );
+            }
+            if !append_pre_start.is_empty() {
+                return Err(
+                    "--append-pre-start takes Elixir expressions and applies only to beam releases"
+                        .to_string(),
+                );
+            }
+            exec::run_start(&exec_manifest, skip_pre_start)
+        }
+        DiscoveredTarget::ExplicitConfig {
+            manifest: Manifest::Beam(beam_manifest),
+            ..
+        }
+        | DiscoveredTarget::GenericConfig {
+            manifest: Manifest::Beam(beam_manifest),
+            ..
+        } => run_beam_start(
+            release_root.as_deref(),
+            Some(beam_manifest),
+            cli_pre_start,
+            append_pre_start,
+            skip_pre_start,
+        ),
+        DiscoveredTarget::BeamRelease { root, manifest, .. } => {
+            let beam_override = match manifest {
+                Some(Manifest::Beam(beam)) => Some(beam),
+                Some(Manifest::Exec(_)) => {
+                    return Err(format!(
+                        "release manifest under {} specifies runtime \"exec\", expected \"beam\"",
+                        root.display()
+                    ));
+                }
+                None => None,
+            };
+            run_beam_start(
+                Some(&root),
+                beam_override,
+                cli_pre_start,
+                append_pre_start,
+                skip_pre_start,
+            )
+        }
+        DiscoveredTarget::None => {
+            // Preserve v0.1.0 diagnostic style when neither a Mix release nor hako.json is present.
+            ReleaseLayout::load(release_root.as_deref())?;
+            unreachable!("ReleaseLayout::load must fail when no release exists")
+        }
+    }
+}
+
+fn run_beam_start(
+    release_root: Option<&std::path::Path>,
+    manifest_override: Option<BeamManifest>,
+    cli_pre_start: Vec<String>,
+    append_pre_start: Vec<String>,
+    skip_pre_start: bool,
+) -> Result<i32, String> {
+    let layout = ReleaseLayout::load_with_manifest(release_root, manifest_override)?;
 
     let mut pre_start_tasks: Vec<String> = if skip_pre_start {
         Vec::new()
@@ -194,7 +293,76 @@ fn cmd_start(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, 
     Ok(exit_code)
 }
 
-fn cmd_eval(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, String> {
+fn cmd_run(
+    mut config_path: Option<PathBuf>,
+    mut release_root: Option<PathBuf>,
+    args: &[String],
+) -> Result<i32, String> {
+    let mut cli_workdir: Option<PathBuf> = None;
+    let mut argv: Vec<String> = Vec::new();
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--" {
+            argv.extend(args[idx + 1..].iter().cloned());
+            break;
+        }
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_usage();
+                return Ok(0);
+            }
+            "--config" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--config requires a path argument".to_string())?;
+                config_path = Some(PathBuf::from(val));
+            }
+            "--release-root" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--release-root requires a path argument".to_string())?;
+                release_root = Some(PathBuf::from(val));
+            }
+            "--workdir" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--workdir requires a directory path".to_string())?;
+                if val.trim().is_empty() {
+                    return Err("--workdir must be non-empty".to_string());
+                }
+                cli_workdir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown flag for `run`: {:?}", other));
+            }
+            _ => {
+                argv.extend(args[idx..].iter().cloned());
+                break;
+            }
+        }
+        idx += 1;
+    }
+
+    if argv.is_empty() {
+        return Err("run requires an executable path after `--`".to_string());
+    }
+
+    let inputs = DiscoveryInputs::from_process(config_path.as_deref(), release_root.as_deref());
+    let target = discover(&inputs)?;
+
+    exec::run_adhoc(&argv, target.manifest(), cli_workdir.as_deref())
+}
+
+fn cmd_eval(
+    mut config_path: Option<PathBuf>,
+    mut release_root: Option<PathBuf>,
+    args: &[String],
+) -> Result<i32, String> {
     let mut expr: Option<String> = None;
     let mut extra_args: Vec<String> = Vec::new();
 
@@ -210,6 +378,13 @@ fn cmd_eval(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, S
                 "-h" | "--help" => {
                     print_usage();
                     return Ok(0);
+                }
+                "--config" => {
+                    idx += 1;
+                    let val = args
+                        .get(idx)
+                        .ok_or_else(|| "--config requires a path argument".to_string())?;
+                    config_path = Some(PathBuf::from(val));
                 }
                 "--release-root" => {
                     idx += 1;
@@ -231,8 +406,49 @@ fn cmd_eval(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, S
         idx += 1;
     }
 
+    let inputs = DiscoveryInputs::from_process(config_path.as_deref(), release_root.as_deref());
+    let target = discover(&inputs)?;
+
+    let (resolved_root, manifest_override) = match target {
+        DiscoveredTarget::ExplicitConfig {
+            manifest: Manifest::Exec(_),
+            ..
+        }
+        | DiscoveredTarget::GenericConfig {
+            manifest: Manifest::Exec(_),
+            ..
+        } => {
+            return Err(
+                "eval evaluates Elixir expressions and applies only to beam releases (selected manifest uses runtime \"exec\")"
+                    .to_string(),
+            );
+        }
+        DiscoveredTarget::ExplicitConfig {
+            manifest: Manifest::Beam(beam),
+            ..
+        }
+        | DiscoveredTarget::GenericConfig {
+            manifest: Manifest::Beam(beam),
+            ..
+        } => (release_root, Some(beam)),
+        DiscoveredTarget::BeamRelease { root, manifest, .. } => {
+            let beam = match manifest {
+                Some(Manifest::Beam(beam)) => Some(beam),
+                Some(Manifest::Exec(_)) => {
+                    return Err(format!(
+                        "release manifest under {} specifies runtime \"exec\", expected \"beam\"",
+                        root.display()
+                    ));
+                }
+                None => None,
+            };
+            (Some(root), beam)
+        }
+        DiscoveredTarget::None => (release_root, None),
+    };
+
     let expr = expr.ok_or_else(|| "eval requires an Elixir expression argument".to_string())?;
-    let layout = ReleaseLayout::load(release_root.as_deref())?;
+    let layout = ReleaseLayout::load_with_manifest(resolved_root.as_deref(), manifest_override)?;
     let inv = layout.build_eval_invocation(&expr, &extra_args)?;
     let mut cmd = inv.to_command();
     let exit_code = supervisor::run_supervised(&mut cmd)?.exit_code;
@@ -240,7 +456,67 @@ fn cmd_eval(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, S
     Ok(exit_code)
 }
 
-fn cmd_healthcheck(mut release_root: Option<PathBuf>, args: &[String]) -> Result<i32, String> {
+fn cmd_validate(
+    mut config_path: Option<PathBuf>,
+    mut release_root: Option<PathBuf>,
+    args: &[String],
+) -> Result<i32, String> {
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "-h" | "--help" => {
+                print_usage();
+                return Ok(0);
+            }
+            "--config" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--config requires a path argument".to_string())?;
+                config_path = Some(PathBuf::from(val));
+            }
+            "--release-root" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--release-root requires a path argument".to_string())?;
+                release_root = Some(PathBuf::from(val));
+            }
+            other => {
+                return Err(format!("unknown flag for `validate`: {:?}", other));
+            }
+        }
+        idx += 1;
+    }
+
+    let inputs = DiscoveryInputs::from_process(config_path.as_deref(), release_root.as_deref());
+    let target = discover(&inputs)?;
+
+    match target {
+        DiscoveredTarget::ExplicitConfig { .. } | DiscoveredTarget::GenericConfig { .. } => Ok(0),
+        DiscoveredTarget::BeamRelease {
+            manifest: Some(_), ..
+        } => Ok(0),
+        DiscoveredTarget::BeamRelease {
+            root,
+            manifest: None,
+            ..
+        } => Err(format!(
+            "no hako.json manifest found under release root {}",
+            root.display()
+        )),
+        DiscoveredTarget::None => Err(
+            "no hako.json manifest found (checked --config, HAKO_CONFIG, Mix release, ./hako.json, /app/hako.json)"
+                .to_string(),
+        ),
+    }
+}
+
+fn cmd_healthcheck(
+    mut config_path: Option<PathBuf>,
+    mut release_root: Option<PathBuf>,
+    args: &[String],
+) -> Result<i32, String> {
     let mut cli_host: Option<String> = None;
     let mut cli_port: Option<u16> = None;
     let mut cli_path: Option<String> = None;
@@ -252,6 +528,13 @@ fn cmd_healthcheck(mut release_root: Option<PathBuf>, args: &[String]) -> Result
             "-h" | "--help" => {
                 print_usage();
                 return Ok(0);
+            }
+            "--config" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| "--config requires a path argument".to_string())?;
+                config_path = Some(PathBuf::from(val));
             }
             "--release-root" => {
                 idx += 1;
@@ -307,9 +590,10 @@ fn cmd_healthcheck(mut release_root: Option<PathBuf>, args: &[String]) -> Result
         idx += 1;
     }
 
-    let manifest = ReleaseLayout::load_optional_manifest(release_root.as_deref())?;
+    let inputs = DiscoveryInputs::from_process(config_path.as_deref(), release_root.as_deref());
+    let target = discover(&inputs)?;
     let params = resolve_healthcheck_params(
-        manifest.as_ref(),
+        target.manifest(),
         cli_host,
         cli_port,
         cli_path,
@@ -321,17 +605,17 @@ fn cmd_healthcheck(mut release_root: Option<PathBuf>, args: &[String]) -> Result
 }
 
 fn resolve_healthcheck_params(
-    manifest: Option<&manifest::Manifest>,
+    manifest: Option<&Manifest>,
     cli_host: Option<String>,
     cli_port: Option<u16>,
     cli_path: Option<String>,
     cli_timeout_ms: Option<u64>,
 ) -> Result<HealthcheckParams, String> {
-    let manifest_hc = manifest.map(|m| &m.healthcheck);
+    let manifest_hc = manifest.map(Manifest::healthcheck);
     let env_or_manifest = |key: &str| -> Option<String> {
         non_empty_env(key).or_else(|| {
             manifest
-                .and_then(|m| m.env.get(key))
+                .and_then(|m| m.env().get(key))
                 .filter(|v| !v.is_empty())
                 .cloned()
         })
@@ -350,12 +634,12 @@ fn resolve_healthcheck_params(
             } else if let Some(raw) = non_empty_env("PORT") {
                 parse_port_env("PORT", &raw)?
             } else if let Some(raw) = manifest
-                .and_then(|m| m.env.get("HAKO_HEALTHCHECK_PORT"))
+                .and_then(|m| m.env().get("HAKO_HEALTHCHECK_PORT"))
                 .filter(|v| !v.is_empty())
             {
                 parse_port_env("HAKO_HEALTHCHECK_PORT", raw)?
             } else if let Some(raw) = manifest
-                .and_then(|m| m.env.get("PORT"))
+                .and_then(|m| m.env().get("PORT"))
                 .filter(|v| !v.is_empty())
             {
                 parse_port_env("PORT", raw)?
@@ -419,12 +703,14 @@ fn non_empty_env(key: &str) -> Option<String> {
 fn print_usage() {
     eprintln!(
         "\
-hako {} - Shell-less PID 1 launcher and HTTP healthcheck runner for Elixir Mix releases
+hako {} - Shell-less PID 1 launcher and HTTP healthcheck runner for Elixir Mix releases and Linux programs
 
 USAGE:
-  hako [--release-root <PATH>] start [--pre-start <EXPR>]... [--append-pre-start <EXPR>]... [--skip-pre-start]
-  hako [--release-root <PATH>] eval <EXPR> [-- <ARGS>...]
-  hako [--release-root <PATH>] healthcheck [--host <HOST>] [--port <PORT>] [--path <PATH>] [--timeout-ms <MS>]
+  hako [--config <PATH>] [--release-root <PATH>] start [--pre-start <EXPR>]... [--append-pre-start <EXPR>]... [--skip-pre-start]
+  hako [--config <PATH>] run [--workdir <DIR>] -- <BIN> [ARGS...]
+  hako [--config <PATH>] [--release-root <PATH>] eval <EXPR> [-- <ARGS>...]
+  hako [--config <PATH>] [--release-root <PATH>] healthcheck [--host <HOST>] [--port <PORT>] [--path <PATH>] [--timeout-ms <MS>]
+  hako [--config <PATH>] [--release-root <PATH>] validate
   hako --version | --help",
         VERSION
     );

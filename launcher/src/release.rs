@@ -1,4 +1,4 @@
-use crate::manifest::Manifest;
+use crate::manifest::{BeamManifest, Manifest};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -59,7 +59,7 @@ pub struct ReleaseLayout {
     pub release_vm_args: PathBuf,
     pub release_vm_args_explicit: bool,
     pub release_prog: String,
-    pub manifest: Option<Manifest>,
+    pub manifest: Option<BeamManifest>,
 }
 
 #[derive(Debug)]
@@ -106,22 +106,14 @@ impl ReleaseLayout {
         PathBuf::from("/app")
     }
 
-    /// Best-effort optional load of `hako.json` (used by `healthcheck`, which
-    /// should still work when no Mix release exists in the working directory).
-    pub fn load_optional_manifest(cli_override: Option<&Path>) -> Result<Option<Manifest>, String> {
-        let root = Self::discover_root(cli_override);
-        let start_erl = root.join("releases/start_erl.data");
-        if !start_erl.is_file() {
-            return Ok(None);
-        }
-
-        let (_erts_vsn, start_erl_vsn) = parse_start_erl_data(&start_erl)?;
-        let release_vsn = non_empty_env("RELEASE_VSN").unwrap_or(start_erl_vsn);
-        let manifest_path = root.join("releases").join(&release_vsn).join("hako.json");
-        Manifest::load_optional(&manifest_path)
+    pub fn load(cli_override: Option<&Path>) -> Result<Self, String> {
+        Self::load_with_manifest(cli_override, None)
     }
 
-    pub fn load(cli_override: Option<&Path>) -> Result<Self, String> {
+    pub fn load_with_manifest(
+        cli_override: Option<&Path>,
+        manifest_override: Option<BeamManifest>,
+    ) -> Result<Self, String> {
         let release_root = Self::discover_root(cli_override);
         let start_erl_path = release_root.join("releases/start_erl.data");
         let (erts_vsn, start_erl_vsn) = parse_start_erl_data(&start_erl_path)?;
@@ -135,8 +127,22 @@ impl ReleaseLayout {
             ));
         }
 
-        let manifest_path = rel_vsn_dir.join("hako.json");
-        let manifest = Manifest::load_optional(&manifest_path)?;
+        let manifest = match manifest_override {
+            Some(beam) => Some(beam),
+            None => {
+                let manifest_path = rel_vsn_dir.join("hako.json");
+                match Manifest::load_optional(&manifest_path)? {
+                    Some(Manifest::Beam(beam)) => Some(beam),
+                    Some(Manifest::Exec(_)) => {
+                        return Err(format!(
+                            "release manifest at {} specifies runtime \"exec\", expected \"beam\"",
+                            manifest_path.display()
+                        ));
+                    }
+                    None => None,
+                }
+            }
+        };
 
         let erts_bin_dir = release_root.join(format!("erts-{}", erts_vsn)).join("bin");
         let erlexec_path = erts_bin_dir.join("erlexec");

@@ -80,6 +80,26 @@ fi
 echo "==> 3. Verify built-in /tmp is writable by non-root user (without --tmpfs)"
 docker run --rm "${IMAGE}" eval 'File.write!("/tmp/builtin_tmp_check", "ok") && IO.puts("builtin_tmp_writable=true")' | grep -q '^builtin_tmp_writable=true$'
 
+echo "==> 3b. Verify documented Elixir shell-less behavior (System.shell fails, System.cmd succeeds)"
+shell_probe="$(docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 "${IMAGE}" eval '
+  shell_err =
+    try do
+      System.shell("echo nope")
+      "unexpected_ok"
+    rescue
+      e in ErlangError -> "erlang_error:" <> inspect(e.original)
+      e -> "error:" <> Exception.message(e)
+    end
+  {cmd_out, cmd_rc} = System.cmd("/bin/hako", ["--version"])
+  IO.puts("shell_err=" <> shell_err)
+  IO.puts("cmd_rc=#{cmd_rc}")
+  IO.puts("cmd_out=" <> String.trim(cmd_out))
+')"
+echo "${shell_probe}"
+grep -q '^shell_err=erlang_error::enoent$' <<< "${shell_probe}"
+grep -q '^cmd_rc=0$' <<< "${shell_probe}"
+grep -q '^cmd_out=hako ' <<< "${shell_probe}"
+
 echo "==> 4. Verify standalone eval exercises dlopen(libsodium), glibc NSS DNS, TLS verify_peer, OpenSSL, cacert, and tzdata"
 eval_out="$(docker run --rm \
   --network "${NETWORK_NAME}" \

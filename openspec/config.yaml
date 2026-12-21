@@ -2,11 +2,13 @@ schema: spec-driven
 context: |
   hako provides a thin Hex Mix release step (:hako), a Rust PID 1 launcher
   (/bin/hako), and a reusable Nix flake (nix2container) for building shell-less,
-  glibc-based OCI images for Elixir/BEAM Mix releases on x86_64-linux and
-  aarch64-linux.
-  Keep runtime containers free of /bin/sh, package managers, curl, and musl.
-  Keep hako generic to any Elixir Mix release; consuming applications supply
-  their Mix release config, extra Nix runtime libraries, and pre-start tasks.
+  glibc-based OCI images for Elixir/BEAM Mix releases and self-contained Linux
+  programs on x86_64-linux and aarch64-linux.
+  Keep runtime containers free of shells, shell shims, package managers, curl,
+  and musl, including under /nix/store.
+  Keep hako generic to any Elixir Mix release or self-contained Linux program;
+  consuming applications supply their release config or manifest, extra Nix
+  runtime libraries, and pre-start tasks.
 rules:
   proposal:
     - Distinguish current repository state from proposed work and state non-goals.

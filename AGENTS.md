@@ -15,5 +15,5 @@
 
 ## Implementation boundaries
 
-- Keep runtime OCI images `glibc`-based, non-root, and shell-less (no `/bin/sh`, `apk`, `apt`, `curl`, or `musl`).
-- Keep `hako` generic to any Elixir Mix release; application-specific libraries, migrations, and environment defaults belong in consuming repositories.
+- Keep runtime OCI images `glibc`-based, non-root, and shell-less (no `/bin/sh`, `apk`, `apt`, `curl`, or `musl`), including everything under `/nix/store`. Never add a shell, a shell shim, or a way to bypass this.
+- Keep `hako` generic to any Elixir Mix release or self-contained Linux program; application-specific libraries, migrations, and environment defaults belong in consuming repositories.
