@@ -27,7 +27,7 @@ Linux app / packages (+ hako.json)  ──┘       layered via nix2container   
 
 ### Step 1: Add `:hako` to `mix.exs`
 
-Add `{:hako, "~> 0.1", runtime: false}` to `deps` and hook `&Hako.step/1` into your release:
+Add `{:hako, "~> 0.2", runtime: false}` to `deps` and hook `&Hako.step/1` into your release:
 
 ```elixir
 defmodule MyApp.MixProject do
@@ -45,7 +45,7 @@ defmodule MyApp.MixProject do
 
   defp deps do
     [
-      {:hako, "~> 0.1", runtime: false}
+      {:hako, "~> 0.2", runtime: false}
     ]
   end
 
@@ -78,7 +78,7 @@ Pin a tagged release of `hako` and pass your assembled Mix release into `hako.li
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
     # Note: upmaru/hako uses SHA-256 Git commits, so pin the release tarball URL
     # (Nix locks its narHash reproducibly in flake.lock).
-    hako.url = "https://github.com/upmaru/hako/archive/refs/tags/v0.1.0.tar.gz";
+    hako.url = "https://github.com/upmaru/hako/archive/refs/tags/v0.2.0.tar.gz";
   };
 
   outputs = { self, nixpkgs, hako }:
