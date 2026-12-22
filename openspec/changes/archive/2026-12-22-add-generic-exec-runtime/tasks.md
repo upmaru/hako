@@ -35,4 +35,4 @@
 
 - [x] 6.1 Update `README.md` with guides for Rust, Go, Zig/C, and static binaries, plus Bun and headless JVM if 4.4 passes, covering `hako.json`, inline attributes, `validate`, `run`, and binaries built outside Nix; verify `mix docs --warnings-as-errors`, `mix hex.build`, and that documented options match `lib/mk-image.nix` and `/bin/hako --help`.
 - [x] 6.2 Document the new content check in `CHANGELOG.md` and `README.md`, including how to trace a rejected dependency with `nix why-depends`; verify the instructions against the `bash` expected-failure fixture.
-- [ ] 6.3 When archiving, update the `hako-launcher` and `nix-oci-builder` Purpose sections to include `exec` programs; verify `openspec validate --all --strict --no-interactive`.
+- [x] 6.3 When archiving, update the `hako-launcher` and `nix-oci-builder` Purpose sections to include `exec` programs; verify `openspec validate --all --strict --no-interactive`.
