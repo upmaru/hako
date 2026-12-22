@@ -79,6 +79,10 @@ jobs:
           ./test/container_integration.sh hako-fixture:test
           nix run path:.#fixture-exec-image.copyToDockerDaemon
           ./test/container_exec_integration.sh hako-fixture-exec:test
+          nix run path:.#runtime-bun-image.copyToDockerDaemon
+          ./test/container_runtime_smoke.sh hako-runtime-bun:test
+          nix run path:.#runtime-jvm-image.copyToDockerDaemon
+          ./test/container_runtime_smoke.sh hako-runtime-jvm:test
 
       - name: Verify release scripts syntax and version parsing
         run: |

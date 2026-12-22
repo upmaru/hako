@@ -1,6 +1,6 @@
 [package]
 name = "hako"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Shell-less glibc PID 1 launcher and HTTP healthcheck runner for Elixir Mix releases"

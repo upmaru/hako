@@ -36,7 +36,7 @@
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
           pname = "hako";
-          version = "0.1.0";
+          version = "0.2.0";
           src = pkgs.lib.cleanSourceWith {
             src = ./launcher;
             filter =
@@ -144,6 +144,25 @@
             runHook postInstall
           '';
         };
+
+      # Smoke-test applications for the runtimes the README documents as
+      # supported. Their images go through the same mkImage content and
+      # runnability checks as any consumer image.
+      mkRuntimeBunApp =
+        pkgs:
+        pkgs.runCommand "hako-runtime-bun-app" { } ''
+          mkdir -p "$out"
+          cp ${./test/fixture_runtimes/server.js} "$out/server.js"
+        '';
+
+      mkRuntimeJvmApp =
+        pkgs:
+        pkgs.runCommand "hako-runtime-jvm-app" { nativeBuildInputs = [ pkgs.jdk_headless ]; } ''
+          # javac requires a public class's source file to be named after it.
+          cp ${./test/fixture_runtimes/Health.java} Health.java
+          mkdir -p "$out/classes"
+          javac --release 17 -d "$out/classes" Health.java
+        '';
     in
     {
       packages = forSystems linuxSystems (
@@ -203,6 +222,38 @@
               FIXTURE_GREETING = "from-manifest-default";
             };
           };
+          runtime-bun-image = mkImage {
+            name = "hako-runtime-bun";
+            tag = "test";
+            app = mkRuntimeBunApp pkgs;
+            packages = [ pkgs.bun ];
+            command = [
+              "/app/bin/bun"
+              "/app/server.js"
+            ];
+            healthcheck = {
+              port = 8080;
+              path = "/health";
+            };
+            ports = [ 8080 ];
+          };
+          runtime-jvm-image = mkImage {
+            name = "hako-runtime-jvm";
+            tag = "test";
+            app = mkRuntimeJvmApp pkgs;
+            packages = [ pkgs.jre_headless ];
+            command = [
+              "/app/bin/java"
+              "-cp"
+              "/app/classes"
+              "Health"
+            ];
+            healthcheck = {
+              port = 8080;
+              path = "/health";
+            };
+            ports = [ 8080 ];
+          };
         in
         {
           inherit
@@ -212,6 +263,8 @@
             fixture-image
             fixture-image-ci-override
             fixture-exec-image
+            runtime-bun-image
+            runtime-jvm-image
             ;
           default = launcher;
         }
@@ -687,6 +740,12 @@
             expectedPattern = "/share/tools/bin/sh";
             expectedStorePattern = "-hako-pkg-nested-shell";
           };
+
+          # Building these images runs mkImage's shell-less content check and
+          # exec runnability check against pkgs.bun and pkgs.jre_headless, so a
+          # nixpkgs change that adds a shell to either fails `nix flake check`.
+          runtime-bun-image = self.packages.${system}.runtime-bun-image;
+          runtime-jvm-image = self.packages.${system}.runtime-jvm-image;
 
           exec-image-audit =
             let

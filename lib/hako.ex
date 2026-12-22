@@ -2,7 +2,7 @@ defmodule Hako do
   @moduledoc """
   Mix release step for shell-less `glibc` OCI BEAM containers powered by `/bin/hako`.
 
-  Add `{:hako, "~> 0.1", runtime: false}` to your project's dependencies and hook
+  Add `{:hako, "~> 0.2", runtime: false}` to your project's dependencies and hook
   `&Hako.step/1` into your release configuration:
 
       def project do
